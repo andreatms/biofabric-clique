@@ -144,14 +144,15 @@ function getMetricDomainWithPadding(key, extent, rangePx, padPx = 0, padFactor =
     const safeMax = Number.isFinite(maxV) ? Math.min(100, maxV) : 100;
     return [Math.min(0, safeMin), Math.max(100, safeMax)];
   }
-  if (!isLogMetricKey(key)) return padded;
-
-  const preferred = getPreferredLogMetricDomain();
-  const minV = Number(padded[0]);
-  const maxV = Number(padded[1]);
-  const safeMin = Number.isFinite(minV) ? Math.min(minV, preferred.min) : preferred.min;
-  const safeMax = Number.isFinite(maxV) ? Math.max(maxV, preferred.max + 0.12) : preferred.max + 0.12;
-  return [safeMin, safeMax];
+  if (isLogMetricKey(key) && getSingleLogDomainMode() === 'fixed') {
+    const preferred = getPreferredLogMetricDomain();
+    const minV = Number(padded[0]);
+    const maxV = Number(padded[1]);
+    const safeMin = Number.isFinite(minV) ? Math.min(minV, preferred.min) : preferred.min;
+    const safeMax = Number.isFinite(maxV) ? Math.max(maxV, preferred.max + 0.12) : preferred.max + 0.12;
+    return [safeMin, safeMax];
+  }
+  return padded;
 }
 
 function parseExecutionTimeSeconds(metrics) {
@@ -1203,10 +1204,25 @@ const DATASET_STATS_DEFINITIONS = [
     decimals: 4,
     extractor: (metrics) => computePairwiseCliqueOverlapJaccard(metrics),
   },
+  {
+    key: 'compactness',
+    label: 'Compactness (%)',
+    decimals: 2,
+    extractor: (metrics) => [getCompactCliquesPct(metrics)],
+  },
+  {
+    key: 'executionTime',
+    label: 'Execution time (s)',
+    decimals: 2,
+    extractor: (metrics) => [parseExecutionTimeSeconds(metrics)],
+  },
 ];
 
 const DATASET_STATS_ROW_DEFINITIONS = [
   { key: 'min', label: 'Minimum' },
+  { key: 'percentile25', label: '25th percentile' },
+  { key: 'median', label: 'Median' },
+  { key: 'percentile75', label: '75th percentile' },
   { key: 'max', label: 'Maximum' },
   { key: 'mean', label: 'Mean' },
   { key: 'std', label: 'Standard deviation' },
@@ -1282,12 +1298,25 @@ function computeDescriptiveStats(values) {
   const finiteValues = normalizeFiniteValues(values);
   if (!finiteValues.length) return null;
 
+  const sortedValues = finiteValues.slice().sort((a, b) => a - b);
+  const percentile = (fraction) => {
+    const position = (sortedValues.length - 1) * fraction;
+    const lowerIndex = Math.floor(position);
+    const upperIndex = Math.ceil(position);
+    if (lowerIndex === upperIndex) return sortedValues[lowerIndex];
+    const weight = position - lowerIndex;
+    return sortedValues[lowerIndex]
+      + (sortedValues[upperIndex] - sortedValues[lowerIndex]) * weight;
+  };
   const min = d3.min(finiteValues);
   const max = d3.max(finiteValues);
   const meanAndStd = computeMeanAndStd(finiteValues);
 
   return {
     min,
+    percentile25: percentile(0.25),
+    median: percentile(0.5),
+    percentile75: percentile(0.75),
     max,
     mean: meanAndStd.mean,
     std: meanAndStd.std,
@@ -2938,6 +2967,7 @@ function getSingleChartConfigControlIds() {
     'single-hide-axis-x',
     'single-hide-axis-y',
     'single-max-time-cap',
+    'single-log-domain-mode',
     'single-chart-size-unit',
     'single-chart-width',
     'single-chart-height',
@@ -3039,6 +3069,11 @@ function getSingleMaxTimeCap() {
   if (!raw) return null;
   const parsed = Number(raw);
   return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+}
+
+function getSingleLogDomainMode() {
+  const value = String(document.getElementById('single-log-domain-mode')?.value || 'dynamic').toLowerCase();
+  return value === 'fixed' ? 'fixed' : 'dynamic';
 }
 
 function getSingleAxisProportions() {
@@ -4614,6 +4649,7 @@ async function init() {
     'single-hide-axis-x',
     'single-hide-axis-y',
     'single-max-time-cap',
+    'single-log-domain-mode',
     'single-chart-size-unit',
     'single-chart-width',
     'single-chart-height',
