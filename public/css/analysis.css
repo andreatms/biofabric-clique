@@ -447,6 +447,34 @@
   font-variant-numeric: tabular-nums;
 }
 
+.analysis-ordering-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+}
+
+.ordering-legend-item {
+  white-space: nowrap;
+}
+
+#analysis-ordering-stats-table {
+  min-width: 1200px;
+}
+
+#analysis-ordering-stats-table .ordering-stat-band {
+  background: #eaf1fb;
+  text-align: center;
+}
+
+#analysis-ordering-stats-table .ordering-stat-cell {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+#analysis-ordering-stats-table .ordering-stat-start {
+  border-left: 3px solid #9bb4d3;
+}
+
 .list-empty {
   text-align: center;
   color: #888;

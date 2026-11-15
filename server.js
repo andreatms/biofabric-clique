@@ -1524,8 +1524,8 @@ app.post('/pipelines/run', express.json(), (req, res) => {
     if (!name || !Array.isArray(customParams) || customParams.length === 0) {
         return res.status(400).json({ error: 'name e customParams (array non vuoto) sono obbligatori' });
     }
-    if (!['max', 'min'].includes(String(optType).toLowerCase())) {
-        return res.status(400).json({ error: 'optType non valido. Valori supportati: max, min.' });
+    if (!['max', 'min', 'max_v2'].includes(String(optType).toLowerCase())) {
+        return res.status(400).json({ error: 'optType non valido. Valori supportati: max, max_v2, min.' });
     }
     const pipelineId = uuidv4();
     pipelines[pipelineId] = {
@@ -1550,8 +1550,8 @@ app.post('/pipelines/run-from-json', express.json(), (req, res) => {
     if (!name || !jsonFileId) {
         return res.status(400).json({ error: 'name e jsonFileId sono obbligatori' });
     }
-    if (!['max', 'min'].includes(String(optType).toLowerCase())) {
-        return res.status(400).json({ error: 'optType non valido. Valori supportati: max, min.' });
+    if (!['max', 'min', 'max_v2'].includes(String(optType).toLowerCase())) {
+        return res.status(400).json({ error: 'optType non valido. Valori supportati: max, max_v2, min.' });
     }
 
     const jsonEntry = uploadedJsonFiles[jsonFileId];
@@ -2607,7 +2607,7 @@ app.get('/analysis/snapshots/:fileName/export', (req, res) => {
 });
 
 app.post('/analysis/snapshots/save', express.json({ limit: '30mb' }), (req, res) => {
-    const { name, source = {}, results, failedEntries } = req.body || {};
+    const { name, source = {}, results, failedEntries, orderingStats } = req.body || {};
     if (!Array.isArray(results) || results.length === 0) {
         return res.status(400).json({ error: 'results deve essere un array non vuoto.' });
     }
@@ -2632,6 +2632,7 @@ app.post('/analysis/snapshots/save', express.json({ limit: '30mb' }), (req, res)
         results,
     };
     if (failedArray.length) payload.failedEntries = failedArray;
+    if (orderingStats && typeof orderingStats === 'object') payload.orderingStats = orderingStats;
 
     try {
         writeJsonSafe(absPath, payload);
