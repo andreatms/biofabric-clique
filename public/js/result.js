@@ -153,6 +153,9 @@ const _matrixVerticalMarkerDistanceSlider = document.getElementById('matrix-vert
 const _matrixVerticalMarkerDistanceValue = document.getElementById('matrix-vertical-marker-distance-value');
 const _matrixCliqueOpacitySlider = document.getElementById('matrix-clique-opacity-slider');
 const _matrixCliqueOpacityValue = document.getElementById('matrix-clique-opacity-value');
+const _matrixExportFormatSelect = document.getElementById('matrix-export-format');
+const _matrixExportScaleSelect = document.getElementById('matrix-export-scale');
+const _matrixExportButton = document.getElementById('matrix-export-button');
 const _matrixComparisonLink = document.getElementById('matrix-comparison-link');
 
 
@@ -311,6 +314,17 @@ function getGraphExportFormat() {
   return 'pdf';
 }
 
+function getMatrixExportFormat() {
+  const format = String(_matrixExportFormatSelect?.value || 'pdf').toLowerCase();
+  if (format === 'svg' || format === 'png') return format;
+  return 'pdf';
+}
+
+function getMatrixExportScale() {
+  const scale = Number(_matrixExportScaleSelect?.value);
+  return [1, 2, 4].includes(scale) ? scale : 1;
+}
+
 function getGraphNodeLabelMode() {
   const raw = String(_graphNodeLabelSelect?.value || 'id').toLowerCase();
   if (raw === 'name' || raw === 'label' || raw === 'n-id' || raw === 'none') return raw;
@@ -389,18 +403,15 @@ function copyComputedSvgStyles(sourceEl, targetEl) {
     'stroke-linecap',
     'stroke-linejoin',
     'stroke-dasharray',
+    'display',
     'opacity',
     'paint-order',
     'shape-rendering',
   ];
-  const inlineStyle = styleProps
-    .map((prop) => {
-      const value = computed.getPropertyValue(prop);
-      return value ? `${prop}:${value}` : '';
-    })
-    .filter(Boolean)
-    .join(';');
-  if (inlineStyle) targetEl.setAttribute('style', inlineStyle);
+  for (const prop of styleProps) {
+    const value = computed.getPropertyValue(prop);
+    if (value) targetEl.style.setProperty(prop, value);
+  }
 }
 
 function inlineSvgComputedStyles(sourceRoot, targetRoot) {
@@ -412,14 +423,14 @@ function inlineSvgComputedStyles(sourceRoot, targetRoot) {
   }
 }
 
-function serializeBiofabricSvg(svgEl) {
+function serializeBiofabricSvg(svgEl, scale = 1) {
   const clone = svgEl.cloneNode(true);
   clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
   clone.setAttribute('xmlns:xlink', 'http://www.w3.org/1999/xlink');
   inlineSvgComputedStyles(svgEl, clone);
   const viewBox = svgEl.viewBox?.baseVal;
-  const width = Math.max(1, Math.round(viewBox?.width || svgEl.width?.baseVal?.value || 1200));
-  const height = Math.max(1, Math.round(viewBox?.height || svgEl.height?.baseVal?.value || 1000));
+  const width = Math.max(1, Math.round((viewBox?.width || svgEl.width?.baseVal?.value || 1200) * scale));
+  const height = Math.max(1, Math.round((viewBox?.height || svgEl.height?.baseVal?.value || 1000) * scale));
   clone.setAttribute('width', String(width));
   clone.setAttribute('height', String(height));
   if (!clone.getAttribute('viewBox')) {
@@ -449,28 +460,28 @@ function svgTextToImage(svgText) {
   });
 }
 
-async function exportSvgFigure({ svgEl, format, filenameBase, emptyMessage }) {
+async function exportSvgFigure({ svgEl, format, filenameBase, emptyMessage, scale = 1 }) {
   if (!svgEl) {
     showError(emptyMessage);
     return;
   }
 
-  const { svgText, width, height } = serializeBiofabricSvg(svgEl);
-
   if (format === 'svg') {
+    const { svgText } = serializeBiofabricSvg(svgEl, scale);
     triggerBlobDownload(new Blob([svgText], { type: 'image/svg+xml;charset=utf-8' }), `${filenameBase}.svg`);
     return;
   }
 
+  const { svgText, width, height } = serializeBiofabricSvg(svgEl);
   const image = await svgTextToImage(svgText);
   const canvas = document.createElement('canvas');
-  canvas.width = width;
-  canvas.height = height;
+  canvas.width = width * scale;
+  canvas.height = height * scale;
   const ctx = canvas.getContext('2d');
   if (!ctx) throw new Error('Canvas 2D is not available in this browser.');
   ctx.fillStyle = '#ffffff';
-  ctx.fillRect(0, 0, width, height);
-  ctx.drawImage(image, 0, 0, width, height);
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
 
   if (format === 'png') {
     const pngBlob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
@@ -509,6 +520,16 @@ async function exportGraphFigure() {
     format: getGraphExportFormat(),
     filenameBase: `${getExportBaseFilename()}_graph`,
     emptyMessage: 'No node-link graph available to export.',
+  });
+}
+
+async function exportMatrixFigure() {
+  await exportSvgFigure({
+    svgEl: getSvgElementForContainer('#result-matrix'),
+    format: getMatrixExportFormat(),
+    filenameBase: `${getExportBaseFilename()}_matrix`,
+    emptyMessage: 'No adjacency matrix available to export.',
+    scale: getMatrixExportScale(),
   });
 }
 
@@ -603,6 +624,22 @@ function updateGapChip(gap) {
     _matrixCliqueOpacitySlider.addEventListener('input', () => {
       updateMatrixCliqueOpacityValue();
       if (_lastGraphData && _lastSolData) drawAll(_lastGraphData, _lastSolData);
+    });
+  }
+
+  if (_matrixExportButton) {
+    _matrixExportButton.addEventListener('click', async () => {
+      const prevText = _matrixExportButton.textContent;
+      _matrixExportButton.disabled = true;
+      _matrixExportButton.textContent = 'Exporting...';
+      try {
+        await exportMatrixFigure();
+      } catch (err) {
+        showError(`Export error (matrix): ${err.message}`);
+      } finally {
+        _matrixExportButton.disabled = false;
+        _matrixExportButton.textContent = prevText;
+      }
     });
   }
 

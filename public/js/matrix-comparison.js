@@ -10,6 +10,7 @@
   const backLink = document.getElementById('back-to-results');
   const glyphMode = document.getElementById('glyph-mode');
   const showCliqueMarkers = document.getElementById('show-clique-markers');
+  const labelRotationInput = document.getElementById('matrix-label-rotation');
   const labelSizeInput = document.getElementById('matrix-label-size');
   const labelSizeValue = document.getElementById('matrix-label-size-value');
   const horizontalMarkerDistanceInput = document.getElementById('matrix-horizontal-marker-distance');
@@ -211,12 +212,17 @@
     }
     const cellSize = Math.max(12, Math.min(28, 720 / size));
     const labelSize = matrixLabelSize();
+    const labelRotation = Number(labelRotationInput.value) || 0;
     const horizontalMarkerDistance = markerDistance(horizontalMarkerDistanceInput);
     const verticalMarkerDistance = markerDistance(verticalMarkerDistanceInput);
     const labelWidth = nodes.reduce((max, node) => Math.max(max, String(node.id).length * labelSize * .65), 0) + 14;
     const markerLaneCount = Math.max(1, (graphData.cliques || []).filter((clique) => (
       Number(clique.id) > 0 && new Set((clique.nodes || []).map(nodeKey)).size > 1
     )).length);
+    const rotationRadians = (labelRotation * Math.PI) / 180;
+    const rotatedLabelExtent = labelRotation
+      ? ((labelWidth - 14) * Math.sin(rotationRadians) + labelSize * Math.cos(rotationRadians)) / 2
+      : 0;
     const markerLaneSize = 7;
     // Keep the hover markers inside the SVG and leave a visible gap between
     // them and the labels/matrix, exactly what the distance controls modify.
@@ -247,7 +253,11 @@
     const labels = svg.append('g').attr('fill', '#263238').attr('font-size', labelSize).attr('font-family', 'inherit');
     nodes.forEach((node, index) => {
       const center = labelSpace + index * cellSize + cellSize / 2;
-      labels.append('text').attr('class', 'matrix-column-label').attr('x', center).attr('y', labelSpace - 7).attr('text-anchor', 'middle').text(`n${node.id}`);
+      const labelY = labelSpace - 7 - rotatedLabelExtent;
+      labels.append('text').attr('class', 'matrix-column-label').attr('x', center).attr('y', labelY)
+        .attr('text-anchor', 'middle')
+        .attr('transform', labelRotation ? `rotate(-${labelRotation}, ${center}, ${labelY})` : null)
+        .text(`n${node.id}`);
       labels.append('text').attr('class', 'matrix-row-label').attr('x', labelSpace - 7).attr('y', center).attr('text-anchor', 'end').attr('dominant-baseline', 'middle').text(`n${node.id}`);
     });
     const cells = [];
@@ -380,6 +390,103 @@
     displayCompactness('reorder', ordered);
   }
 
+  function downloadMatrixBlob(blob, fileName) {
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = fileName;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+  }
+
+  function serializeMatrixSvg(svgElement) {
+    const clone = svgElement.cloneNode(true);
+    clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+    clone.setAttribute('xmlns:xlink', 'http://www.w3.org/1999/xlink');
+    const background = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+    background.setAttribute('width', '100%');
+    background.setAttribute('height', '100%');
+    background.setAttribute('fill', '#ffffff');
+    clone.insertBefore(background, clone.firstChild);
+    return new XMLSerializer().serializeToString(clone);
+  }
+
+  function renderMatrixSvgToCanvas(svgString, svgElement, scale = 2) {
+    return new Promise((resolve, reject) => {
+      const svgUrl = URL.createObjectURL(new Blob([svgString], { type: 'image/svg+xml;charset=utf-8' }));
+      const image = new Image();
+      image.onload = () => {
+        const width = Number(svgElement.getAttribute('width')) || svgElement.clientWidth || 1200;
+        const height = Number(svgElement.getAttribute('height')) || svgElement.clientHeight || 800;
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.floor(width * scale));
+        canvas.height = Math.max(1, Math.floor(height * scale));
+        const context = canvas.getContext('2d');
+        context.fillStyle = '#ffffff';
+        context.fillRect(0, 0, canvas.width, canvas.height);
+        context.drawImage(image, 0, 0, canvas.width, canvas.height);
+        URL.revokeObjectURL(svgUrl);
+        resolve({ canvas, width, height });
+      };
+      image.onerror = () => {
+        URL.revokeObjectURL(svgUrl);
+        reject(new Error('Unable to render matrix SVG.'));
+      };
+      image.src = svgUrl;
+    });
+  }
+
+  async function exportMatrix(containerId, formatSelectId, name) {
+    const svgElement = document.querySelector(`#${containerId} svg`);
+    if (!svgElement) {
+      alert('No matrix available to export.');
+      return;
+    }
+
+    const format = document.getElementById(formatSelectId).value;
+    const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
+    const baseName = `matrix_${name}_${timestamp}`;
+    try {
+      const svgString = serializeMatrixSvg(svgElement);
+      if (format === 'svg') {
+        downloadMatrixBlob(new Blob([svgString], { type: 'image/svg+xml;charset=utf-8' }), `${baseName}.svg`);
+        return;
+      }
+
+      const { canvas, width, height } = await renderMatrixSvgToCanvas(svgString, svgElement);
+      if (format === 'png') {
+        canvas.toBlob((blob) => {
+          if (blob) downloadMatrixBlob(blob, `${baseName}.png`);
+          else alert('Unable to export matrix PNG.');
+        }, 'image/png');
+        return;
+      }
+
+      if (format === 'pdf') {
+        const jsPdfApi = window.jspdf && window.jspdf.jsPDF;
+        if (!jsPdfApi) {
+          alert('PDF export is unavailable. Reload the page and try again.');
+          return;
+        }
+        const pxToPt = (px) => (px * 72) / 96;
+        const pageWidth = Math.max(1, pxToPt(width));
+        const pageHeight = Math.max(1, pxToPt(height));
+        const pdf = new jsPdfApi({
+          orientation: pageWidth >= pageHeight ? 'landscape' : 'portrait',
+          unit: 'pt',
+          format: [pageWidth, pageHeight],
+        });
+        pdf.addImage(canvas.toDataURL('image/png'), 'PNG', 0, 0, pageWidth, pageHeight);
+        pdf.save(`${baseName}.pdf`);
+      }
+    } catch (error) {
+      console.error('Error exporting matrix', error);
+      alert('Unable to export matrix.');
+    }
+  }
+
   async function load() {
     if (!solId) throw new Error('Missing ?sol=<filename> parameter.');
     let graphPromise;
@@ -411,12 +518,23 @@
   }
 
   methodSelect.addEventListener('change', () => { errorBox.style.display = 'none'; renderReorder(); });
+  document.getElementById('ilp-export-btn').addEventListener('click', () => {
+    exportMatrix('ilp-matrix', 'ilp-export-format', 'ilp-solution');
+  });
+  document.getElementById('reorder-export-btn').addEventListener('click', () => {
+    exportMatrix('reorder-matrix', 'reorder-export-format', `reordered-${methodSelect.value}`);
+  });
   glyphMode.addEventListener('change', () => {
     if (!graphData || !ilpOrder) return;
     drawMatrix('ilp-matrix', ilpOrder);
     renderReorder();
   });
   showCliqueMarkers.addEventListener('change', () => {
+    if (!graphData || !ilpOrder) return;
+    drawMatrix('ilp-matrix', ilpOrder);
+    renderReorder();
+  });
+  labelRotationInput.addEventListener('change', () => {
     if (!graphData || !ilpOrder) return;
     drawMatrix('ilp-matrix', ilpOrder);
     renderReorder();

@@ -149,6 +149,7 @@ body {
   justify-content: space-between;
   align-items: center;
   gap: 12px;
+  flex-wrap: wrap;
   margin-bottom: 10px;
   padding-bottom: 10px;
   border-bottom: 1px solid #edf2fb;
@@ -316,7 +317,9 @@ body {
 #biofabric-mode-select,
 #biofabric-export-format,
 #graph-node-label-select,
-#graph-export-format {
+#graph-export-format,
+#matrix-export-format,
+#matrix-export-scale {
   border: 1px solid #ccdbf2;
   border-radius: 8px;
   padding: 5px 8px;
@@ -328,7 +331,9 @@ body {
 #biofabric-mode-select:focus,
 #biofabric-export-format:focus,
 #graph-node-label-select:focus,
-#graph-export-format:focus {
+#graph-export-format:focus,
+#matrix-export-format:focus,
+#matrix-export-scale:focus {
   outline: 2px solid rgba(58, 123, 213, 0.24);
   outline-offset: 1px;
 }
@@ -481,4 +486,3 @@ body {
     padding: 6px;
   }
 }
-

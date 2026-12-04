@@ -21,6 +21,18 @@ gurobi.log
 /data/saves/queues/*.json
 /data/uploads/2026_10_21_*.lp
 
+/data/*/2026_11_*.*
+/logs/2026_11_*.*
+
+/data/*/2026_09_*.*
+/logs/2026_09_*.*
+
+/data/**/2026_*.*
+/data/*.json
+/logs/2026_*.*
+/logs/workflow/pipelines.json
+/logs/workflow/queues.json
+
 /tmp
 #/logs/*.log
 *.code-workspace

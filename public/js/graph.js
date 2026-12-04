@@ -27,6 +27,75 @@
                     });
             }
 
+            function uploadMultipleJsonFiles() {
+                const fileInput = document.getElementById('jsonfiles');
+                const uploadButton = document.getElementById('upload-json-multiple-btn');
+                const status = document.getElementById('multiple-upload-status');
+                const files = Array.from(fileInput.files);
+
+                if (!files.length) {
+                    status.textContent = 'Select at least one JSON file.';
+                    return;
+                }
+
+                const formData = new FormData();
+                files.forEach(file => formData.append('jsonfiles', file));
+                uploadButton.disabled = true;
+                status.textContent = `Uploading ${files.length} file${files.length === 1 ? '' : 's'}...`;
+
+                fetch('/upload-json-multiple', {
+                    method: 'POST',
+                    body: formData
+                })
+                    .then(async response => {
+                        if (response.status === 404) {
+                            return uploadFilesOneAtATime(files);
+                        }
+                        const contentType = response.headers.get('content-type') || '';
+                        const data = contentType.includes('application/json')
+                            ? await response.json()
+                            : { error: await response.text() };
+                        if (!response.ok) throw new Error(data.error || 'Upload failed.');
+                        return data;
+                    })
+                    .then(data => {
+                        const failed = data.failed || [];
+                        status.textContent = failed.length
+                            ? `${data.uploaded.length} uploaded, ${failed.length} failed: ${failed.map(file => file.name).join(', ')}`
+                            : `${data.uploaded.length} JSON files uploaded successfully.`;
+                        fileInput.value = '';
+                        loadJsonList();
+                        loadOptions();
+                    })
+                    .catch(error => {
+                        console.error('Error:', error);
+                        status.textContent = `Error uploading JSON files: ${error.message}`;
+                    })
+                    .finally(() => {
+                        uploadButton.disabled = false;
+                    });
+            }
+
+            function uploadFilesOneAtATime(files) {
+                return files.reduce((promise, file) => promise.then(async result => {
+                    const formData = new FormData();
+                    formData.append('jsonfile', file);
+                    const response = await fetch('/upload-json', {
+                        method: 'POST',
+                        body: formData
+                    });
+                    const contentType = response.headers.get('content-type') || '';
+                    const data = contentType.includes('application/json')
+                        ? await response.json()
+                        : { error: await response.text() };
+                    if (!response.ok) {
+                        throw new Error(`${file.name}: ${data.error || 'Upload failed.'}`);
+                    }
+                    result.uploaded.push({ id: data.id, name: file.name });
+                    return result;
+                }), Promise.resolve({ uploaded: [], failed: [] }));
+            }
+
             function deleteJsonFile(fileId) {
                 fetch(`/delete-json-file/${fileId}`, {
                     method: 'DELETE'
@@ -418,4 +487,3 @@
                 d.fx = null; d.fy = null;
             }
         }
-

@@ -218,6 +218,36 @@ app.post('/upload-json', uploadJson.single('jsonfile'), (req, res) => {
     }
 });
 
+app.post('/upload-json-multiple', (req, res) => {
+    uploadJson.array('jsonfiles', 100)(req, res, (err) => {
+        if (err) {
+            return res.status(400).json({ error: err.message || 'Error uploading JSON files.' });
+        }
+        if (!req.files || req.files.length === 0) {
+            return res.status(400).json({ error: 'No JSON files uploaded.' });
+        }
+
+        const uploaded = [];
+        const failed = [];
+        req.files.forEach((file) => {
+            if (!file.originalname.toLowerCase().endsWith('.json')) {
+                failed.push({ name: file.originalname, error: 'Only JSON files are supported.' });
+                fs.rm(file.path, () => {});
+                return;
+            }
+            uploadedJsonFiles[file.filename] = { path: file.path, originalname: file.originalname };
+            uploaded.push({ id: file.filename, name: file.originalname });
+            console.log('JSON File uploaded:', file.path);
+        });
+
+        return res.status(200).json({
+            message: 'JSON files uploaded successfully.',
+            uploaded,
+            failed,
+        });
+    });
+});
+
 app.get('/uploaded-json-files', (req, res) => {
     fs.readdir(JSON_DIR, (err, files) => {
         if (err) {

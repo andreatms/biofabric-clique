@@ -49,6 +49,10 @@ body {
 .matrix-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; }
 .matrix-card { min-width: 0; padding: 14px; }
 .matrix-card-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; flex-wrap: wrap; padding-bottom: 10px; margin-bottom: 10px; border-bottom: 1px solid #edf2fb; }
+.matrix-card-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.matrix-export-format { padding: 6px 8px; border: 1px solid #ccdbf2; border-radius: 6px; background: #fff; color: var(--cmp-text); font: inherit; font-size: 12px; }
+.matrix-export-btn { padding: 7px 11px; border: 1px solid var(--cmp-blue); border-radius: 6px; background: var(--cmp-blue); color: #fff; font: inherit; font-size: 12px; font-weight: 700; cursor: pointer; }
+.matrix-export-btn:hover { background: #245b96; }
 .matrix-card h2 { color: var(--cmp-blue); font-size: 14px; margin: 0; }
 .matrix-card-head span { color: var(--cmp-muted); font: 12px Consolas, monospace; }
 .matrix-canvas { min-height: 540px; padding: 16px; overflow: auto; border: 1px solid #ecf1f8; border-radius: 10px; background: linear-gradient(180deg, #f6faff, #fff); }

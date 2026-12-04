@@ -243,7 +243,7 @@ function makeDefaultJob() {
     createdAt: new Date().toISOString(),
     name: '',
     jsonFileId: first ? first.id : '',
-    optType: 'max',
+    optType: 'max_v2',
     timeLimit: '',
     mipGap: '',
     nodeLimit: '',

@@ -137,6 +137,23 @@
         <input type="range" id="matrix-clique-opacity-slider" min="0.05" max="1" step="0.01" value="0.82">
         <span id="matrix-clique-opacity-value">82%</span>
       </label>
+      <label class="biofabric-export-wrap" for="matrix-export-format">
+        Export figure
+        <select id="matrix-export-format">
+          <option value="pdf">PDF</option>
+          <option value="svg">SVG</option>
+          <option value="png">PNG</option>
+        </select>
+      </label>
+      <label class="biofabric-export-wrap" for="matrix-export-scale">
+        Image size
+        <select id="matrix-export-scale">
+          <option value="1">1x</option>
+          <option value="2">2x</option>
+          <option value="4">4x</option>
+        </select>
+      </label>
+      <button id="matrix-export-button" class="biofabric-export-btn" type="button">Export</button>
     </div>
     <div id="result-matrix"><div class="placeholder">Waiting for data...</div></div>
     <div class="matrix-comparison-action">
@@ -181,4 +198,3 @@
 <script src="js/result.js"></script>
 </body>
 </html>
-

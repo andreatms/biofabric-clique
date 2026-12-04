@@ -35,6 +35,13 @@
     </div>
 
     <div class="section-div">
+      <h2>Upload multiple JSON</h2>
+      <input type="file" id="jsonfiles" accept=".json,application/json" multiple>
+      <button id="upload-json-multiple-btn" onclick="uploadMultipleJsonFiles()" class="mt-8">Upload files</button>
+      <p id="multiple-upload-status" class="upload-status" role="status" aria-live="polite"></p>
+    </div>
+
+    <div class="section-div">
             <div class="section-head">
                 <h2 class="section-title-plain">Uploaded JSON</h2>
                 <div class="reload-slot">
@@ -90,4 +97,3 @@
 </body>
 
 </html>
-

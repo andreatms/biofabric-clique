@@ -1114,11 +1114,11 @@ function populateSaveSelects() {
 function renderTable(results) {
   const tbody = document.getElementById('analysis-tbody');
   if (!results.length) {
-    tbody.innerHTML = '<tr><td colspan="12" class="list-empty">No metrics available.</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="13" class="list-empty">No metrics available.</td></tr>';
     return;
   }
 
-  tbody.innerHTML = results.map(r => {
+  tbody.innerHTML = renderExtractedMetricsAggregateRow(results) + results.map(r => {
     const m = r.metrics || {};
     const isSetGraph = !!(r.graphSetName && r.graphSetGraphId);
     const graphLink = isSetGraph
@@ -1156,6 +1156,102 @@ function renderTable(results) {
       <td>${jsonLink || 'NULL'}</td>
     </tr>`;
   }).join('');
+}
+
+const EXTRACTED_METRICS_COLUMNS = [
+  ['Pipeline Save', (r) => r.pipelineSaveFile || ''],
+  ['Instance', (r) => r.metrics?.instance ?? ''],
+  ['Nodes', (r) => r.metrics?.totalNodes ?? ''],
+  ['Cliques', (r) => r.metrics?.totalCliques ?? ''],
+  ['% Correct', (r) => numberOrBlank(r.metrics?.pctCorrectlyVisualized)],
+  ['% Compact cliques', (r) => numberOrBlank(getCompactCliquesPct(r.metrics || {}))],
+  ['% Nodes in cliques', (r) => numberOrBlank(getNodesInCliquePct(r.metrics || {}))],
+  ['Avg clique size', (r) => numberOrBlank(r.metrics?.avgCliqueSize)],
+  ['Objective', (r) => r.metrics?.objectiveValue ?? ''],
+  ['Time', (r) => parseExecutionTimeSeconds(r.metrics)],
+  ['Graph', (r) => r.graphJsonId || (r.graphSetName && r.graphSetGraphId
+    ? `${r.graphSetName}/${r.graphSetGraphId}` : '')],
+  ['Biofabric', (r) => r.solFileName || ''],
+  ['JSON', (r) => r.graphJsonId || (r.graphSetName && r.graphSetGraphId
+    ? `${r.graphSetName}/${r.graphSetGraphId}` : '')],
+];
+
+function renderExtractedMetricsAggregateRow(results) {
+  const numericColumnIndexes = new Set([2, 3, 4, 5, 6, 7, 8, 9]);
+  const valuesByColumn = EXTRACTED_METRICS_COLUMNS.map(([, getter]) =>
+    results.map((result) => getter(result))
+  );
+  const cells = valuesByColumn.map((values, columnIndex) => {
+    const present = values.filter((value) => value !== null && value !== undefined && String(value).trim() !== '');
+    if (!present.length) return '<td>-</td>';
+
+    const numbers = numericColumnIndexes.has(columnIndex)
+      ? present.map(Number).filter(Number.isFinite)
+      : [];
+    let summary;
+    if (numbers.length) {
+      const format = (value) => fmtNum(value, Number.isInteger(value) ? 0 : 2);
+      const stats = computeDescriptiveStats(numbers);
+      summary = `N: ${numbers.length}<br>Mean: ${format(stats.mean)}<br>Median: ${format(stats.median)}<br>P25: ${format(stats.percentile25)}<br>P75: ${format(stats.percentile75)}<br>Std dev: ${format(stats.std)}<br>Min: ${format(stats.min)}<br>Max: ${format(stats.max)}`;
+    } else {
+      summary = `N: ${present.length}<br>Distinct: ${new Set(present.map(String)).size}`;
+    }
+
+    if (columnIndex === 0) summary = `<strong>Aggregate (N: ${results.length})</strong><br>${summary}`;
+    return `<td>${summary}</td>`;
+  });
+  return `<tr class="analysis-aggregate-row">${cells.join('')}</tr>`;
+}
+
+function numberOrBlank(value) {
+  const number = Number(value);
+  return Number.isFinite(number) ? number : '';
+}
+
+function getExtractedMetricsExportRows() {
+  if (!Array.isArray(lastAnalysisResults) || !lastAnalysisResults.length) {
+    alert('No extracted metrics available. Run an analysis first.');
+    return null;
+  }
+  return lastAnalysisResults.map((result) => Object.fromEntries(
+    EXTRACTED_METRICS_COLUMNS.map(([label, getter]) => [label, getter(result)])
+  ));
+}
+
+function getExtractedMetricsExportBaseName() {
+  const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
+  return `extracted_metrics_${timestamp}`;
+}
+
+function exportExtractedMetricsCsv() {
+  const rows = getExtractedMetricsExportRows();
+  if (!rows) return;
+
+  const headers = EXTRACTED_METRICS_COLUMNS.map(([label]) => label);
+  const escapeCsv = (value) => {
+    const text = String(value ?? '');
+    return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+  };
+  const csv = [
+    headers.map(escapeCsv).join(','),
+    ...rows.map((row) => headers.map((header) => escapeCsv(row[header])).join(',')),
+  ].join('\r\n');
+  downloadBlob(new Blob([`\uFEFF${csv}`], { type: 'text/csv;charset=utf-8' }),
+    `${getExtractedMetricsExportBaseName()}.csv`);
+}
+
+function exportExtractedMetricsExcel() {
+  const rows = getExtractedMetricsExportRows();
+  if (!rows) return;
+  if (!window.XLSX) {
+    alert('Excel export library is not available. Check your internet connection and reload the page.');
+    return;
+  }
+
+  const worksheet = window.XLSX.utils.json_to_sheet(rows);
+  const workbook = window.XLSX.utils.book_new();
+  window.XLSX.utils.book_append_sheet(workbook, worksheet, 'Extracted metrics');
+  window.XLSX.writeFile(workbook, `${getExtractedMetricsExportBaseName()}.xlsx`);
 }
 
 function getCompactCliquesPct(metrics) {
