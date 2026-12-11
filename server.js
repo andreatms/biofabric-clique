@@ -15,6 +15,8 @@ try {
 
 const app = express();
 app.use(express.static('public'));
+// The matrix comparison page uses the bundled reorder.js browser build.
+app.use('/lib', express.static(path.join(__dirname, 'lib')));
 
 const DATA_DIR = path.join(__dirname, 'data');
 const JSON_DIR = path.join(DATA_DIR, 'jsonFiles');
@@ -214,6 +216,36 @@ app.post('/upload-json', uploadJson.single('jsonfile'), (req, res) => {
         uploadedJsonFiles[req.file.filename] = { path: req.file.path, originalname: req.file.originalname };
         return res.status(200).json({ message: 'JSON file uploaded successfully.', id: req.file.filename });
     }
+});
+
+app.post('/upload-json-multiple', (req, res) => {
+    uploadJson.array('jsonfiles', 100)(req, res, (err) => {
+        if (err) {
+            return res.status(400).json({ error: err.message || 'Error uploading JSON files.' });
+        }
+        if (!req.files || req.files.length === 0) {
+            return res.status(400).json({ error: 'No JSON files uploaded.' });
+        }
+
+        const uploaded = [];
+        const failed = [];
+        req.files.forEach((file) => {
+            if (!file.originalname.toLowerCase().endsWith('.json')) {
+                failed.push({ name: file.originalname, error: 'Only JSON files are supported.' });
+                fs.rm(file.path, () => {});
+                return;
+            }
+            uploadedJsonFiles[file.filename] = { path: file.path, originalname: file.originalname };
+            uploaded.push({ id: file.filename, name: file.originalname });
+            console.log('JSON File uploaded:', file.path);
+        });
+
+        return res.status(200).json({
+            message: 'JSON files uploaded successfully.',
+            uploaded,
+            failed,
+        });
+    });
 });
 
 app.get('/uploaded-json-files', (req, res) => {
@@ -423,6 +455,15 @@ app.get('/jsonFiles/:fileId', (req, res) => {
             return res.status(400).json({ error: 'Invalid JSON file.' });
         }
     });
+});
+
+app.get('/jsonFiles/:fileId/download', (req, res) => {
+    const fileEntry = uploadedJsonFiles[req.params.fileId];
+    if (!fileEntry || !fileExists(fileEntry.path)) {
+        return res.status(404).json({ error: 'JSON file not found.' });
+    }
+
+    return res.download(fileEntry.path, path.basename(fileEntry.originalname || req.params.fileId));
 });
 
 app.get('/results/:fileId', (req, res) => {
@@ -1513,8 +1554,8 @@ app.post('/pipelines/run', express.json(), (req, res) => {
     if (!name || !Array.isArray(customParams) || customParams.length === 0) {
         return res.status(400).json({ error: 'name e customParams (array non vuoto) sono obbligatori' });
     }
-    if (!['max', 'min'].includes(String(optType).toLowerCase())) {
-        return res.status(400).json({ error: 'optType non valido. Valori supportati: max, min.' });
+    if (!['max', 'min', 'max_v2'].includes(String(optType).toLowerCase())) {
+        return res.status(400).json({ error: 'optType non valido. Valori supportati: max, max_v2, min.' });
     }
     const pipelineId = uuidv4();
     pipelines[pipelineId] = {
@@ -1539,8 +1580,8 @@ app.post('/pipelines/run-from-json', express.json(), (req, res) => {
     if (!name || !jsonFileId) {
         return res.status(400).json({ error: 'name e jsonFileId sono obbligatori' });
     }
-    if (!['max', 'min'].includes(String(optType).toLowerCase())) {
-        return res.status(400).json({ error: 'optType non valido. Valori supportati: max, min.' });
+    if (!['max', 'min', 'max_v2'].includes(String(optType).toLowerCase())) {
+        return res.status(400).json({ error: 'optType non valido. Valori supportati: max, max_v2, min.' });
     }
 
     const jsonEntry = uploadedJsonFiles[jsonFileId];
@@ -1896,7 +1937,9 @@ function normalizeImportedExecutionPayload(raw) {
     };
 }
 
-app.post('/pipeline-queues/start', express.json(), (req, res) => {
+// A graph-set batch can contain hundreds of jobs.  The Express default JSON
+// limit is 100 kB, which is smaller than the request generated for exp_3.
+app.post('/pipeline-queues/start', express.json({ limit: '2mb' }), (req, res) => {
     const { name, jobs: queueJobs } = req.body || {};
     if (!Array.isArray(queueJobs) || queueJobs.length === 0) {
         return res.status(400).json({ error: 'jobs deve essere un array non vuoto' });
@@ -1906,7 +1949,7 @@ app.post('/pipeline-queues/start', express.json(), (req, res) => {
     for (const j of queueJobs) {
         const mode = String(j.mode || 'dataset').toLowerCase();
         const optType = String(j.optType || 'max').toLowerCase();
-        if (!['max', 'min'].includes(optType)) {
+        if (!['max', 'min', 'max_v2'].includes(optType)) {
             return res.status(400).json({ error: `optType non valido per job "${j.name || ''}"` });
         }
         if (mode === 'dataset-set') {
@@ -2311,6 +2354,20 @@ app.get('/graph-sets/:setName/graphs/:graphId', (req, res) => {
     });
 });
 
+app.get('/graph-sets/:setName/graphs/:graphId/download', (req, res) => {
+    const setName = String(req.params.setName || '').replace(/[^a-zA-Z0-9._-]/g, '_');
+    const graphId = String(req.params.graphId || '').replace(/[^a-zA-Z0-9._-]/g, '_');
+    const meta = readGraphSetMetadata(setName);
+    if (!meta) return res.status(404).json({ error: `Set non trovato: ${setName}` });
+
+    const entry = (meta.graphs || []).find((g) => `${g.id}` === graphId);
+    if (!entry) return res.status(404).json({ error: `Grafo set non trovato: ${graphId}` });
+
+    const graphPath = path.join(SETS_GRAPH_DIR, setName, entry.filePath || `${graphId}.json`);
+    if (!fileExists(graphPath)) return res.status(404).json({ error: `File grafo non trovato: ${entry.filePath}` });
+    return res.download(graphPath, path.basename(entry.filePath || `${graphId}.json`));
+});
+
 app.post('/graph-sets/:setName/run-queue', express.json(), (req, res) => {
     const setName = String(req.params.setName || '').replace(/[^a-zA-Z0-9._-]/g, '_');
     const meta = readGraphSetMetadata(setName);
@@ -2580,7 +2637,7 @@ app.get('/analysis/snapshots/:fileName/export', (req, res) => {
 });
 
 app.post('/analysis/snapshots/save', express.json({ limit: '30mb' }), (req, res) => {
-    const { name, source = {}, results, failedEntries } = req.body || {};
+    const { name, source = {}, results, failedEntries, orderingStats } = req.body || {};
     if (!Array.isArray(results) || results.length === 0) {
         return res.status(400).json({ error: 'results deve essere un array non vuoto.' });
     }
@@ -2605,6 +2662,7 @@ app.post('/analysis/snapshots/save', express.json({ limit: '30mb' }), (req, res)
         results,
     };
     if (failedArray.length) payload.failedEntries = failedArray;
+    if (orderingStats && typeof orderingStats === 'object') payload.orderingStats = orderingStats;
 
     try {
         writeJsonSafe(absPath, payload);

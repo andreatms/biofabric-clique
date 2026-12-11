@@ -5,6 +5,26 @@
   align-items: end;
 }
 
+.analysis-section-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  cursor: pointer;
+  font-size: 1.17em;
+  font-weight: 600;
+}
+
+.analysis-export-actions {
+  display: inline-flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.analysis-export-actions button {
+  cursor: pointer;
+}
+
 .analysis-row > div {
   flex: 1;
   min-width: 180px;
@@ -418,6 +438,15 @@
   vertical-align: middle;
 }
 
+.analysis-aggregate-row td {
+  background: #edf5f1;
+  border-bottom: 2px solid #cbded4;
+  font-size: 12px;
+  font-weight: 600;
+  vertical-align: top;
+  white-space: nowrap;
+}
+
 .analysis-tbl tr:hover td {
   background: #f8fbff;
 }
@@ -445,6 +474,34 @@
 .analysis-dataset-stats-table .analysis-dataset-stat-value {
   text-align: right;
   font-variant-numeric: tabular-nums;
+}
+
+.analysis-ordering-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+}
+
+.ordering-legend-item {
+  white-space: nowrap;
+}
+
+#analysis-ordering-stats-table {
+  min-width: 1200px;
+}
+
+#analysis-ordering-stats-table .ordering-stat-band {
+  background: #eaf1fb;
+  text-align: center;
+}
+
+#analysis-ordering-stats-table .ordering-stat-cell {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+#analysis-ordering-stats-table .ordering-stat-start {
+  border-left: 3px solid #9bb4d3;
 }
 
 .list-empty {

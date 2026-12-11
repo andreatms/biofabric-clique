@@ -3,7 +3,7 @@
  *
  * Estrae metriche da:
  *  - <nome>.json  → struttura del grafo (nodi, archi, clique)
- *  - <nome>.sol   → soluzione ILP (valori variabili c_...)
+ *  - <nome>.sol   → soluzione ILP (in particolare le posizioni pos_n...)
  *  - <nome>.log   → log Gurobi (opzionale, per tempo di esecuzione e statistiche)
  *
  * Utilizzo (Node.js ≥ 14):
@@ -150,54 +150,30 @@ const cliqueSizes = cliques.map(c => c.nodes.length);
 const maxCliqueSize  = Math.max(...cliqueSizes);
 const avgCliqueSize  = cliqueSizes.reduce((a, b) => a + b, 0) / cliqueSizes.length;
 
-// ─── 6. Clique visualizzate correttamente ────────────────────────────────────
-/**
- * Per ogni clique del JSON costruisce la chiave del .sol corrispondente.
- * La variabile c_{nodi ordinati per id} è correttamente visualizzata
- * se il suo valore nella soluzione è uguale alla dimensione della clique
- * (ovvero tutti i nodi sono consecutivi nel layout).
- */
-function buildCliqueVarName(nodeIds) {
-  // Ordine: come appaiono nell'array (lo stesso usato dal generatore .lp)
-  return "c_" + nodeIds.map(id => "n" + id).join("n");
-}
-
-/**
- * Cerca la variabile c corrispondente alla clique in solVars.
- * Prova tutte le permutazioni rilevanti oppure cerca per sottostringa di nodi.
- * In realtà il generatore usa l'ordine originale del JSON, quindi
- * usiamo direttamente quello.
- */
-function findCliqueValue(clique) {
-  const key = buildCliqueVarName(clique.nodes);
-  if (solVars.has(key)) return solVars.get(key);
-
-  // Fallback: cerca una chiave che contenga esattamente gli stessi nodi
-  // (in qualsiasi ordine) — utile se il generatore li ha ordinati diversamente
-  const nodeSet = new Set(clique.nodes.map(id => "n" + id));
-  for (const [k, v] of solVars) {
-    if (!k.startsWith("c_")) continue;
-    const kNodes = k.slice(2).split("n").filter(Boolean).map(s => "n" + s);
-    if (
-      kNodes.length === clique.nodes.length &&
-      kNodes.every(n => nodeSet.has(n))
-    ) {
-      return v;
-    }
-  }
-  return null; // non trovata
-}
-
-let correctlyVisualized = 0;
+// A clique is compact when its nodes fill one uninterrupted interval in the
+// `pos_n` ordering. `c_` is intentionally not used: in max_v2 it is a binary
+// encoding, not the number of consecutive nodes.
+let compactCliques = 0;
 const cliqueDetails = cliques.map(clique => {
-  const size  = clique.nodes.length;
-  const cVal  = findCliqueValue(clique);
-  const correct = cVal !== null && cVal === size;
-  if (correct) correctlyVisualized++;
-  return { id: clique.id, nodes: clique.nodes, size, cValue: cVal, correct };
+  const nodeIds = [...new Set((clique.nodes || []).map(id => String(id)))];
+  const positions = nodeIds.map(id => solVars.get(`pos_n${id}`));
+  const hasAllPositions = positions.length === nodeIds.length
+    && positions.length > 0
+    && positions.every(Number.isFinite);
+  const correct = hasAllPositions
+    && Math.max(...positions) - Math.min(...positions) + 1 === positions.length;
+
+  if (correct) compactCliques++;
+  return {
+    id: clique.id,
+    nodes: clique.nodes,
+    size: nodeIds.length,
+    positions: hasAllPositions ? positions : null,
+    correct,
+  };
 });
 
-const pctCorrect = (correctlyVisualized / totalCliques) * 100;
+const pctCompactCliques = totalCliques > 0 ? (compactCliques / totalCliques) * 100 : 0;
 
 // ─── 7. Nodi che appartengono ad almeno una clique ────────────────────────────
 const nodesInClique = new Set();
@@ -292,15 +268,15 @@ console.log("  ── Clique ─────────────────
 console.log(`  Clique totali                     : ${totalCliques}`);
 console.log(`  Dimensione clique massima         : ${maxCliqueSize}`);
 console.log(`  Numero medio di nodi per clique   : ${fmt2(avgCliqueSize)}`);
-console.log(`  Clique visualizzate correttamente : ${correctlyVisualized} / ${totalCliques}  (${fmt1(pctCorrect)} %)`);
+console.log(`  Clique compatte                    : ${compactCliques} / ${totalCliques}  (${fmt1(pctCompactCliques)} %)`);
 console.log("");
 console.log("  ── Dettaglio clique ──────────────────────────────────");
 for (const c of cliqueDetails) {
   const stato = c.correct
-    ? "✔  corretta"
-    : c.cValue === null
-      ? "?  var. non trovata"
-      : `✘  parziale (c=${c.cValue}, atteso=${c.size})`;
+    ? "✔  compatta"
+    : c.positions === null
+      ? "?  posizioni non trovate"
+      : "✘  non compatta";
   console.log(`  Clique ${String(c.id).padStart(2)} [${c.nodes.join(",")}]  dim=${c.size}  ${stato}`);
 }
 console.log("");
@@ -322,10 +298,10 @@ const result = {
   totalCliques,
   maxCliqueSize,
   avgCliqueSize:             +fmt2(avgCliqueSize),
-  correctlyVisualized,
-  compactCliques:            correctlyVisualized,
-  pctCompactCliques:         +fmt2(pctCorrect),
-  pctCorrectlyVisualized:    +fmt2(pctCorrect),
+  correctlyVisualized:       compactCliques,
+  compactCliques,
+  pctCompactCliques:         +fmt2(pctCompactCliques),
+  pctCorrectlyVisualized:    +fmt2(pctCompactCliques),
   cliqueDetails,
 };
 

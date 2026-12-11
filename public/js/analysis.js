@@ -1,6 +1,7 @@
 let savedItems = { pipelines: [], queues: [], importedSets: [] };
 let lastAnalysisResults = [];
 let lastAnalysisFailedEntries = [];
+let lastAnalysisOrderingStats = null;
 let chartTooltip = null;
 let workflowRegistry = null;
 let analysisSnapshots = [];
@@ -144,14 +145,15 @@ function getMetricDomainWithPadding(key, extent, rangePx, padPx = 0, padFactor =
     const safeMax = Number.isFinite(maxV) ? Math.min(100, maxV) : 100;
     return [Math.min(0, safeMin), Math.max(100, safeMax)];
   }
-  if (!isLogMetricKey(key)) return padded;
-
-  const preferred = getPreferredLogMetricDomain();
-  const minV = Number(padded[0]);
-  const maxV = Number(padded[1]);
-  const safeMin = Number.isFinite(minV) ? Math.min(minV, preferred.min) : preferred.min;
-  const safeMax = Number.isFinite(maxV) ? Math.max(maxV, preferred.max + 0.12) : preferred.max + 0.12;
-  return [safeMin, safeMax];
+  if (isLogMetricKey(key) && getSingleLogDomainMode() === 'fixed') {
+    const preferred = getPreferredLogMetricDomain();
+    const minV = Number(padded[0]);
+    const maxV = Number(padded[1]);
+    const safeMin = Number.isFinite(minV) ? Math.min(minV, preferred.min) : preferred.min;
+    const safeMax = Number.isFinite(maxV) ? Math.max(maxV, preferred.max + 0.12) : preferred.max + 0.12;
+    return [safeMin, safeMax];
+  }
+  return padded;
 }
 
 function parseExecutionTimeSeconds(metrics) {
@@ -973,6 +975,10 @@ async function saveCurrentAnalysis() {
     .filter(Boolean);
 
   try {
+    if (!lastAnalysisOrderingStats) {
+      lastAnalysisOrderingStats = await calculateOrderingStats(lastAnalysisResults);
+    }
+    const orderingStatsPayload = serializeOrderingStats(lastAnalysisOrderingStats);
     const r = await fetch('/analysis/snapshots/save', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -985,6 +991,7 @@ async function saveCurrentAnalysis() {
         },
         results: lastAnalysisResults,
         failedEntries: Array.isArray(lastAnalysisFailedEntries) ? lastAnalysisFailedEntries : [],
+        orderingStats: orderingStatsPayload,
       }),
     });
     const data = await r.json();
@@ -1012,10 +1019,12 @@ async function openSelectedAnalysisSnapshot() {
 
     lastAnalysisResults = Array.isArray(data.results) ? data.results : [];
     lastAnalysisFailedEntries = Array.isArray(data.failedEntries) ? data.failedEntries : [];
+    lastAnalysisOrderingStats = deserializeOrderingStats(data.orderingStats);
     // enrich failed entries with basic metrics derived from the graph JSON when possible
     await enrichFailedEntriesBasicMetrics(lastAnalysisFailedEntries);
     renderTable(lastAnalysisResults);
     renderDatasetStats(lastAnalysisResults, lastAnalysisFailedEntries);
+    await renderOrderingStats(lastAnalysisResults, lastAnalysisOrderingStats);
     renderAllAnalysisCharts(lastAnalysisResults);
 
     const msg = document.getElementById('analysis-msg');
@@ -1105,11 +1114,11 @@ function populateSaveSelects() {
 function renderTable(results) {
   const tbody = document.getElementById('analysis-tbody');
   if (!results.length) {
-    tbody.innerHTML = '<tr><td colspan="12" class="list-empty">No metrics available.</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="13" class="list-empty">No metrics available.</td></tr>';
     return;
   }
 
-  tbody.innerHTML = results.map(r => {
+  tbody.innerHTML = renderExtractedMetricsAggregateRow(results) + results.map(r => {
     const m = r.metrics || {};
     const isSetGraph = !!(r.graphSetName && r.graphSetGraphId);
     const graphLink = isSetGraph
@@ -1124,6 +1133,13 @@ function renderTable(results) {
           ? `<a href="/result.html?graph=${encodeURIComponent(r.graphJsonId)}&sol=${encodeURIComponent(r.solFileName)}" target="_blank">Apri</a>`
           : '-'))
       : '-';
+
+      const jsonLink = isSetGraph
+        ? `<a href="/graph-sets/${encodeURIComponent(r.graphSetName)}/graphs/${encodeURIComponent(r.graphSetGraphId)}/download" download>Scarica</a>`
+        : (r.graphJsonId
+          ? `<a href="/jsonFiles/${encodeURIComponent(r.graphJsonId)}/download" download>Scarica</a>`
+          : '-');
+
     return `<tr>
       <td>${esc(r.pipelineSaveFile)}</td>
       <td>${esc(m.instance || '-')}</td>
@@ -1137,8 +1153,105 @@ function renderTable(results) {
       <td>${esc(m.executionTime || '-')}</td>
       <td>${graphLink}</td>
       <td>${biofabricLink}</td>
+      <td>${jsonLink || 'NULL'}</td>
     </tr>`;
   }).join('');
+}
+
+const EXTRACTED_METRICS_COLUMNS = [
+  ['Pipeline Save', (r) => r.pipelineSaveFile || ''],
+  ['Instance', (r) => r.metrics?.instance ?? ''],
+  ['Nodes', (r) => r.metrics?.totalNodes ?? ''],
+  ['Cliques', (r) => r.metrics?.totalCliques ?? ''],
+  ['% Correct', (r) => numberOrBlank(r.metrics?.pctCorrectlyVisualized)],
+  ['% Compact cliques', (r) => numberOrBlank(getCompactCliquesPct(r.metrics || {}))],
+  ['% Nodes in cliques', (r) => numberOrBlank(getNodesInCliquePct(r.metrics || {}))],
+  ['Avg clique size', (r) => numberOrBlank(r.metrics?.avgCliqueSize)],
+  ['Objective', (r) => r.metrics?.objectiveValue ?? ''],
+  ['Time', (r) => parseExecutionTimeSeconds(r.metrics)],
+  ['Graph', (r) => r.graphJsonId || (r.graphSetName && r.graphSetGraphId
+    ? `${r.graphSetName}/${r.graphSetGraphId}` : '')],
+  ['Biofabric', (r) => r.solFileName || ''],
+  ['JSON', (r) => r.graphJsonId || (r.graphSetName && r.graphSetGraphId
+    ? `${r.graphSetName}/${r.graphSetGraphId}` : '')],
+];
+
+function renderExtractedMetricsAggregateRow(results) {
+  const numericColumnIndexes = new Set([2, 3, 4, 5, 6, 7, 8, 9]);
+  const valuesByColumn = EXTRACTED_METRICS_COLUMNS.map(([, getter]) =>
+    results.map((result) => getter(result))
+  );
+  const cells = valuesByColumn.map((values, columnIndex) => {
+    const present = values.filter((value) => value !== null && value !== undefined && String(value).trim() !== '');
+    if (!present.length) return '<td>-</td>';
+
+    const numbers = numericColumnIndexes.has(columnIndex)
+      ? present.map(Number).filter(Number.isFinite)
+      : [];
+    let summary;
+    if (numbers.length) {
+      const format = (value) => fmtNum(value, Number.isInteger(value) ? 0 : 2);
+      const stats = computeDescriptiveStats(numbers);
+      summary = `N: ${numbers.length}<br>Mean: ${format(stats.mean)}<br>Median: ${format(stats.median)}<br>P25: ${format(stats.percentile25)}<br>P75: ${format(stats.percentile75)}<br>Std dev: ${format(stats.std)}<br>Min: ${format(stats.min)}<br>Max: ${format(stats.max)}`;
+    } else {
+      summary = `N: ${present.length}<br>Distinct: ${new Set(present.map(String)).size}`;
+    }
+
+    if (columnIndex === 0) summary = `<strong>Aggregate (N: ${results.length})</strong><br>${summary}`;
+    return `<td>${summary}</td>`;
+  });
+  return `<tr class="analysis-aggregate-row">${cells.join('')}</tr>`;
+}
+
+function numberOrBlank(value) {
+  const number = Number(value);
+  return Number.isFinite(number) ? number : '';
+}
+
+function getExtractedMetricsExportRows() {
+  if (!Array.isArray(lastAnalysisResults) || !lastAnalysisResults.length) {
+    alert('No extracted metrics available. Run an analysis first.');
+    return null;
+  }
+  return lastAnalysisResults.map((result) => Object.fromEntries(
+    EXTRACTED_METRICS_COLUMNS.map(([label, getter]) => [label, getter(result)])
+  ));
+}
+
+function getExtractedMetricsExportBaseName() {
+  const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
+  return `extracted_metrics_${timestamp}`;
+}
+
+function exportExtractedMetricsCsv() {
+  const rows = getExtractedMetricsExportRows();
+  if (!rows) return;
+
+  const headers = EXTRACTED_METRICS_COLUMNS.map(([label]) => label);
+  const escapeCsv = (value) => {
+    const text = String(value ?? '');
+    return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+  };
+  const csv = [
+    headers.map(escapeCsv).join(','),
+    ...rows.map((row) => headers.map((header) => escapeCsv(row[header])).join(',')),
+  ].join('\r\n');
+  downloadBlob(new Blob([`\uFEFF${csv}`], { type: 'text/csv;charset=utf-8' }),
+    `${getExtractedMetricsExportBaseName()}.csv`);
+}
+
+function exportExtractedMetricsExcel() {
+  const rows = getExtractedMetricsExportRows();
+  if (!rows) return;
+  if (!window.XLSX) {
+    alert('Excel export library is not available. Check your internet connection and reload the page.');
+    return;
+  }
+
+  const worksheet = window.XLSX.utils.json_to_sheet(rows);
+  const workbook = window.XLSX.utils.book_new();
+  window.XLSX.utils.book_append_sheet(workbook, worksheet, 'Extracted metrics');
+  window.XLSX.writeFile(workbook, `${getExtractedMetricsExportBaseName()}.xlsx`);
 }
 
 function getCompactCliquesPct(metrics) {
@@ -1195,10 +1308,25 @@ const DATASET_STATS_DEFINITIONS = [
     decimals: 4,
     extractor: (metrics) => computePairwiseCliqueOverlapJaccard(metrics),
   },
+  {
+    key: 'compactness',
+    label: 'Compactness (%)',
+    decimals: 2,
+    extractor: (metrics) => [getCompactCliquesPct(metrics)],
+  },
+  {
+    key: 'executionTime',
+    label: 'Execution time (s)',
+    decimals: 2,
+    extractor: (metrics) => [parseExecutionTimeSeconds(metrics)],
+  },
 ];
 
 const DATASET_STATS_ROW_DEFINITIONS = [
   { key: 'min', label: 'Minimum' },
+  { key: 'percentile25', label: '25th percentile' },
+  { key: 'median', label: 'Median' },
+  { key: 'percentile75', label: '75th percentile' },
   { key: 'max', label: 'Maximum' },
   { key: 'mean', label: 'Mean' },
   { key: 'std', label: 'Standard deviation' },
@@ -1274,12 +1402,25 @@ function computeDescriptiveStats(values) {
   const finiteValues = normalizeFiniteValues(values);
   if (!finiteValues.length) return null;
 
+  const sortedValues = finiteValues.slice().sort((a, b) => a - b);
+  const percentile = (fraction) => {
+    const position = (sortedValues.length - 1) * fraction;
+    const lowerIndex = Math.floor(position);
+    const upperIndex = Math.ceil(position);
+    if (lowerIndex === upperIndex) return sortedValues[lowerIndex];
+    const weight = position - lowerIndex;
+    return sortedValues[lowerIndex]
+      + (sortedValues[upperIndex] - sortedValues[lowerIndex]) * weight;
+  };
   const min = d3.min(finiteValues);
   const max = d3.max(finiteValues);
   const meanAndStd = computeMeanAndStd(finiteValues);
 
   return {
     min,
+    percentile25: percentile(0.25),
+    median: percentile(0.5),
+    percentile75: percentile(0.75),
     max,
     mean: meanAndStd.mean,
     std: meanAndStd.std,
@@ -1339,6 +1480,230 @@ function renderDatasetStats(results, failedEntries = lastAnalysisFailedEntries) 
   });
 
   tbody.innerHTML = rowHtml.join('');
+}
+
+const ORDERING_METHODS = [
+  { key: 'ilp', label: 'ILP', acronym: 'ILP' },
+  { key: 'reverse-cuthill-mckee', label: 'Reverse Cuthill–McKee', acronym: 'RCM' },
+  { key: 'cuthill-mckee', label: 'Cuthill–McKee', acronym: 'CM' },
+  { key: 'spectral', label: 'Spectral ordering', acronym: 'SO' },
+  { key: 'optimal-leaf', label: 'Optimal leaf ordering', acronym: 'OLO' },
+  { key: 'pca', label: 'PCA ordering', acronym: 'PCA' },
+];
+
+const ORDERING_STATS = [
+  { key: 'compactness', label: 'Compactness (%)', decimals: 2 },
+  { key: 'bandwidth', label: 'Bandwidth', decimals: 2 },
+  { key: 'linearArrangement', label: 'Linear arrangement', decimals: 2 },
+];
+
+function getOrderingNodeKey(value) {
+  const id = value && typeof value === 'object' ? value.id : value;
+  return String(id);
+}
+
+function buildOrderingMatrix(graph) {
+  const nodes = Array.isArray(graph && graph.nodes) ? graph.nodes : [];
+  const index = new Map(nodes.map((node, position) => [getOrderingNodeKey(node), position]));
+  const matrix = Array.from({ length: nodes.length }, () => Array(nodes.length).fill(0));
+  const links = Array.isArray(graph && graph.links) ? graph.links
+    : (Array.isArray(graph && graph.edges) ? graph.edges : []);
+  links.forEach((link) => {
+    const source = index.get(getOrderingNodeKey(link.source));
+    const target = index.get(getOrderingNodeKey(link.target));
+    if (source === undefined || target === undefined || source === target) return;
+    matrix[source][target] = 1;
+    matrix[target][source] = 1;
+  });
+  return { nodes, matrix };
+}
+
+function getIlpOrderingNodes(nodes, solution) {
+  const positions = new Map();
+  String(solution || '').split(/\r?\n/).forEach((line) => {
+    const parts = line.trim().split(/\s+/);
+    if (parts.length < 2 || !parts[0].startsWith('pos_n')) return;
+    const id = Number(parts[0].slice(5));
+    const position = Number(parts[1]);
+    if (Number.isFinite(id) && Number.isFinite(position)) positions.set(id, position);
+  });
+  const nodesById = new Map(nodes.map((node) => [Number(node.id), node]));
+  const ordered = [...positions.entries()]
+    .sort((a, b) => a[1] - b[1])
+    .map(([id]) => nodesById.get(id))
+    .filter(Boolean);
+  const used = new Set(ordered.map((node) => getOrderingNodeKey(node)));
+  return ordered.concat(nodes.filter((node) => !used.has(getOrderingNodeKey(node))));
+}
+
+function getReorderOrderingNodes(method, nodes, matrix) {
+  if (!window.reorder) throw new Error('reorder.js was not loaded');
+  if (nodes.length < 2) return nodes.slice();
+  let permutation;
+  if (method === 'optimal-leaf') permutation = window.reorder.optimal_leaf_order()(matrix);
+  else if (method === 'pca') permutation = window.reorder.pca_order(matrix);
+  else {
+    const graph = window.reorder.mat2graph(matrix);
+    permutation = method === 'cuthill-mckee'
+      ? window.reorder.cuthill_mckee_order(graph)
+      : method === 'spectral'
+        ? window.reorder.spectral_order(graph)
+        : window.reorder.reverse_cuthill_mckee_order(graph);
+  }
+  if (!Array.isArray(permutation) || permutation.length !== nodes.length
+    || new Set(permutation).size !== nodes.length
+    || permutation.some((index) => !Number.isInteger(index) || index < 0 || index >= nodes.length)) {
+    throw new Error(`Invalid permutation returned by ${method}`);
+  }
+  return permutation.map((index) => nodes[index]);
+}
+
+function calculateOrderingMetrics(graph, orderedNodes) {
+  const { matrix } = buildOrderingMatrix(graph);
+  const baseNodes = Array.isArray(graph && graph.nodes) ? graph.nodes : [];
+  const positionByNode = new Map(orderedNodes.map((node, position) => [getOrderingNodeKey(node), position]));
+  const links = Array.isArray(graph && graph.links) ? graph.links
+    : (Array.isArray(graph && graph.edges) ? graph.edges : []);
+  let bandwidth = 0;
+  let linearArrangement = 0;
+  links.forEach((link) => {
+    const source = positionByNode.get(getOrderingNodeKey(link.source));
+    const target = positionByNode.get(getOrderingNodeKey(link.target));
+    if (source === undefined || target === undefined) return;
+    const distance = Math.abs(source - target);
+    bandwidth = Math.max(bandwidth, distance);
+    linearArrangement += distance;
+  });
+  const cliqueList = Array.isArray(graph && graph.cliques) ? graph.cliques : [];
+  let compact = 0;
+  cliqueList.forEach((clique) => {
+    const ids = [...new Set((Array.isArray(clique.nodes) ? clique.nodes : []).map(getOrderingNodeKey))];
+    const positions = ids.map((id) => positionByNode.get(id)).filter((position) => position !== undefined);
+    if (positions.length === ids.length && positions.length > 0
+      && Math.max(...positions) - Math.min(...positions) + 1 === positions.length) compact++;
+  });
+  return {
+    compactness: cliqueList.length ? (compact / cliqueList.length) * 100 : NaN,
+    bandwidth: baseNodes.length ? bandwidth : NaN,
+    linearArrangement: baseNodes.length ? linearArrangement : NaN,
+  };
+}
+
+async function fetchOrderingGraph(entry) {
+  if (entry.graphSetName && entry.graphSetGraphId) {
+    const response = await fetch(`/graph-sets/${encodeURIComponent(entry.graphSetName)}/graphs/${encodeURIComponent(entry.graphSetGraphId)}`);
+    if (!response.ok) throw new Error('Graph-set graph unavailable');
+    return response.json();
+  }
+  if (!entry.graphJsonId || !entry.solFileName) throw new Error('Graph or ILP solution unavailable');
+  const response = await fetch(`/jsonFiles/${encodeURIComponent(entry.graphJsonId)}`);
+  if (!response.ok) throw new Error('Graph unavailable');
+  return response.json();
+}
+
+async function calculateOrderingStats(results) {
+  const methodValues = new Map(ORDERING_METHODS.map((method) => [
+    method.key,
+    Object.fromEntries(ORDERING_STATS.map((stat) => [stat.key, []])),
+  ]));
+  let analyzed = 0;
+  for (const entry of Array.isArray(results) ? results : []) {
+    try {
+      if (!entry || !entry.solFileName) continue;
+      const graph = await fetchOrderingGraph(entry);
+      const solutionResponse = await fetch(`/results/${encodeURIComponent(entry.solFileName)}`);
+      if (!solutionResponse.ok) throw new Error('ILP solution unavailable');
+      const solution = await solutionResponse.text();
+      const { nodes, matrix } = buildOrderingMatrix(graph);
+      const orders = { ilp: getIlpOrderingNodes(nodes, solution) };
+      ORDERING_METHODS.slice(1).forEach((method) => {
+        orders[method.key] = getReorderOrderingNodes(method.key, nodes, matrix);
+      });
+      ORDERING_METHODS.forEach((method) => {
+        const metrics = calculateOrderingMetrics(graph, orders[method.key]);
+        ORDERING_STATS.forEach((stat) => {
+          if (Number.isFinite(metrics[stat.key])) methodValues.get(method.key)[stat.key].push(metrics[stat.key]);
+        });
+      });
+      analyzed++;
+    } catch (error) {
+      console.warn(`Ordering statistics skipped for ${entry && entry.pipelineSaveFile ? entry.pipelineSaveFile : 'entry'}:`, error);
+    }
+  }
+  return { methodValues, analyzed };
+}
+
+function serializeOrderingStats(orderingStats) {
+  if (!orderingStats || !(orderingStats.methodValues instanceof Map)) return null;
+  return {
+    analyzed: Number(orderingStats.analyzed) || 0,
+    methodValues: Object.fromEntries(
+      Array.from(orderingStats.methodValues.entries()).map(([method, stats]) => [
+        method,
+        Object.fromEntries(Object.entries(stats).map(([metric, values]) => [
+          metric,
+          Array.isArray(values) ? values.filter((value) => Number.isFinite(Number(value))) : [],
+        ])),
+      ])
+    ),
+  };
+}
+
+function deserializeOrderingStats(serialized) {
+  if (!serialized || typeof serialized !== 'object' || !serialized.methodValues) return null;
+  const methodValues = new Map(ORDERING_METHODS.map((method) => {
+    const savedStats = serialized.methodValues[method.key] || {};
+    return [method.key, Object.fromEntries(ORDERING_STATS.map((stat) => [
+      stat.key,
+      Array.isArray(savedStats[stat.key])
+        ? savedStats[stat.key].map(Number).filter(Number.isFinite)
+        : [],
+    ]))];
+  }));
+  return { analyzed: Number(serialized.analyzed) || 0, methodValues };
+}
+
+async function renderOrderingStats(results, cachedStats = null) {
+  const thead = document.getElementById('analysis-ordering-stats-thead');
+  const tbody = document.getElementById('analysis-ordering-stats-tbody');
+  const summary = document.getElementById('analysis-ordering-stats-summary');
+  const legend = document.getElementById('analysis-ordering-stats-legend');
+  if (!thead || !tbody || !summary || !legend) return;
+  summary.textContent = 'Calculating ordering statistics...';
+  tbody.innerHTML = '<tr><td colspan="19" class="list-empty">Calculating...</td></tr>';
+  const orderingStats = cachedStats || await calculateOrderingStats(results);
+  lastAnalysisOrderingStats = orderingStats;
+  const { methodValues, analyzed } = orderingStats;
+  if (!analyzed) {
+    summary.textContent = 'No completed graphs with ILP solutions available.';
+    tbody.innerHTML = '<tr><td colspan="19" class="list-empty">No ordering statistics available.</td></tr>';
+    return;
+  }
+  thead.innerHTML = `
+    <tr>
+      <th rowspan="2">Statistic</th>
+      ${ORDERING_STATS.map((stat) => (
+        `<th class="ordering-stat-band" colspan="${ORDERING_METHODS.length}">${esc(stat.label)}</th>`
+      )).join('')}
+    </tr>
+    <tr>
+      ${ORDERING_STATS.flatMap(() => ORDERING_METHODS.map((method, methodIndex) => (
+        `<th class="ordering-stat-cell${methodIndex === 0 ? ' ordering-stat-start' : ''}" title="${esc(method.label)}">${esc(method.acronym)}</th>`
+      ))).join('')}
+    </tr>`;
+  const rows = DATASET_STATS_ROW_DEFINITIONS.map((rowDef) => {
+    const cells = ORDERING_STATS.flatMap((stat) => ORDERING_METHODS.map((method, methodIndex) => {
+      const values = methodValues.get(method.key)[stat.key];
+      const stats = computeDescriptiveStats(values);
+      return `<td class="ordering-stat-cell${methodIndex === 0 ? ' ordering-stat-start' : ''}">${formatDatasetStatValue(stats ? stats[rowDef.key] : NaN, stat.decimals)}</td>`;
+    })).join('');
+    return `<tr><td>${esc(rowDef.label)}</td>${cells}</tr>`;
+  });
+  summary.textContent = `Graphs compared: ${analyzed}. Methods: ILP and ${ORDERING_METHODS.length - 1} reorder.js methods.`;
+  legend.innerHTML = '<strong>Methods:</strong> ' + ORDERING_METHODS
+    .map((method) => `<span class="ordering-legend-item"><b>${esc(method.acronym)}</b> = ${esc(method.label)}</span>`)
+    .join(' · ');
+  tbody.innerHTML = rows.join('');
 }
 
 function buildFailedPointsByX(xAccessor) {
@@ -2930,6 +3295,7 @@ function getSingleChartConfigControlIds() {
     'single-hide-axis-x',
     'single-hide-axis-y',
     'single-max-time-cap',
+    'single-log-domain-mode',
     'single-chart-size-unit',
     'single-chart-width',
     'single-chart-height',
@@ -3031,6 +3397,11 @@ function getSingleMaxTimeCap() {
   if (!raw) return null;
   const parsed = Number(raw);
   return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+}
+
+function getSingleLogDomainMode() {
+  const value = String(document.getElementById('single-log-domain-mode')?.value || 'dynamic').toLowerCase();
+  return value === 'fixed' ? 'fixed' : 'dynamic';
 }
 
 function getSingleAxisProportions() {
@@ -4501,9 +4872,11 @@ async function runAnalysis() {
       dedupFailed.set(key, entry);
     });
     lastAnalysisFailedEntries = Array.from(dedupFailed.values());
+    lastAnalysisOrderingStats = null;
 
     renderTable(lastAnalysisResults);
     renderDatasetStats(lastAnalysisResults, lastAnalysisFailedEntries);
+    await renderOrderingStats(lastAnalysisResults);
     renderAllAnalysisCharts(lastAnalysisResults);
 
     const errCount = mergedErrors.length;
@@ -4606,6 +4979,7 @@ async function init() {
     'single-hide-axis-x',
     'single-hide-axis-y',
     'single-max-time-cap',
+    'single-log-domain-mode',
     'single-chart-size-unit',
     'single-chart-width',
     'single-chart-height',
