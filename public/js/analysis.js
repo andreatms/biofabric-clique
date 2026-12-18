@@ -1606,6 +1606,7 @@ async function calculateOrderingStats(results) {
     method.key,
     Object.fromEntries(ORDERING_STATS.map((stat) => [stat.key, []])),
   ]));
+  const compactnessByInstance = [];
   let analyzed = 0;
   for (const entry of Array.isArray(results) ? results : []) {
     try {
@@ -1619,24 +1620,60 @@ async function calculateOrderingStats(results) {
       ORDERING_METHODS.slice(1).forEach((method) => {
         orders[method.key] = getReorderOrderingNodes(method.key, nodes, matrix);
       });
+      const compactnessByMethod = {};
       ORDERING_METHODS.forEach((method) => {
         const metrics = calculateOrderingMetrics(graph, orders[method.key]);
         ORDERING_STATS.forEach((stat) => {
           if (Number.isFinite(metrics[stat.key])) methodValues.get(method.key)[stat.key].push(metrics[stat.key]);
         });
+        compactnessByMethod[method.key] = Number.isFinite(metrics.compactness)
+          ? metrics.compactness
+          : null;
+      });
+      const resultMetrics = entry.metrics || {};
+      const reportedNodeCount = Number(resultMetrics.totalNodes);
+      const reportedCliqueCount = Number(resultMetrics.totalCliques);
+      compactnessByInstance.push({
+        instance: resultMetrics.instance || graph.instance || graph.name || entry.pipelineSaveFile || `Graph ${analyzed + 1}`,
+        pipelineSaveFile: entry.pipelineSaveFile || '',
+        nodes: resultMetrics.totalNodes !== null && resultMetrics.totalNodes !== undefined
+          && Number.isFinite(reportedNodeCount) ? reportedNodeCount : nodes.length,
+        cliques: Array.isArray(graph.cliques)
+          ? graph.cliques.length
+          : (resultMetrics.totalCliques !== null && resultMetrics.totalCliques !== undefined
+            && Number.isFinite(reportedCliqueCount) ? reportedCliqueCount : null),
+        compactnessByMethod,
       });
       analyzed++;
     } catch (error) {
       console.warn(`Ordering statistics skipped for ${entry && entry.pipelineSaveFile ? entry.pipelineSaveFile : 'entry'}:`, error);
     }
   }
-  return { methodValues, analyzed };
+  return { methodValues, compactnessByInstance, analyzed };
 }
 
 function serializeOrderingStats(orderingStats) {
   if (!orderingStats || !(orderingStats.methodValues instanceof Map)) return null;
   return {
     analyzed: Number(orderingStats.analyzed) || 0,
+    compactnessByInstance: Array.isArray(orderingStats.compactnessByInstance)
+      ? orderingStats.compactnessByInstance.map((entry) => ({
+        instance: String(entry.instance || ''),
+        pipelineSaveFile: String(entry.pipelineSaveFile || ''),
+        nodes: entry.nodes !== null && entry.nodes !== undefined && Number.isFinite(Number(entry.nodes))
+          ? Number(entry.nodes)
+          : null,
+        cliques: entry.cliques !== null && entry.cliques !== undefined && Number.isFinite(Number(entry.cliques))
+          ? Number(entry.cliques)
+          : null,
+        compactnessByMethod: Object.fromEntries(ORDERING_METHODS.map((method) => {
+          const rawValue = entry.compactnessByMethod && entry.compactnessByMethod[method.key];
+          const value = Number(rawValue);
+          return [method.key, rawValue !== null && rawValue !== undefined && rawValue !== ''
+            && Number.isFinite(value) ? value : null];
+        })),
+      }))
+      : [],
     methodValues: Object.fromEntries(
       Array.from(orderingStats.methodValues.entries()).map(([method, stats]) => [
         method,
@@ -1660,7 +1697,23 @@ function deserializeOrderingStats(serialized) {
         : [],
     ]))];
   }));
-  return { analyzed: Number(serialized.analyzed) || 0, methodValues };
+  const compactnessByInstance = Array.isArray(serialized.compactnessByInstance)
+    ? serialized.compactnessByInstance.map((entry) => ({
+      instance: String(entry && entry.instance || ''),
+      pipelineSaveFile: String(entry && entry.pipelineSaveFile || ''),
+      nodes: entry && entry.nodes !== null && entry.nodes !== undefined
+        && Number.isFinite(Number(entry.nodes)) ? Number(entry.nodes) : null,
+      cliques: entry && entry.cliques !== null && entry.cliques !== undefined
+        && Number.isFinite(Number(entry.cliques)) ? Number(entry.cliques) : null,
+      compactnessByMethod: Object.fromEntries(ORDERING_METHODS.map((method) => {
+        const rawValue = entry && entry.compactnessByMethod && entry.compactnessByMethod[method.key];
+        const value = Number(rawValue);
+        return [method.key, rawValue !== null && rawValue !== undefined && rawValue !== ''
+          && Number.isFinite(value) ? value : null];
+      })),
+    }))
+    : undefined;
+  return { analyzed: Number(serialized.analyzed) || 0, methodValues, compactnessByInstance };
 }
 
 async function renderOrderingStats(results, cachedStats = null) {
@@ -1668,15 +1721,47 @@ async function renderOrderingStats(results, cachedStats = null) {
   const tbody = document.getElementById('analysis-ordering-stats-tbody');
   const summary = document.getElementById('analysis-ordering-stats-summary');
   const legend = document.getElementById('analysis-ordering-stats-legend');
-  if (!thead || !tbody || !summary || !legend) return;
+  const compactnessThead = document.getElementById('analysis-ordering-compactness-thead');
+  const compactnessTbody = document.getElementById('analysis-ordering-compactness-tbody');
+  const compactnessSummary = document.getElementById('analysis-ordering-compactness-summary');
+  if (!thead || !tbody || !summary || !legend
+    || !compactnessThead || !compactnessTbody || !compactnessSummary) return;
   summary.textContent = 'Calculating ordering statistics...';
   tbody.innerHTML = '<tr><td colspan="19" class="list-empty">Calculating...</td></tr>';
-  const orderingStats = cachedStats || await calculateOrderingStats(results);
+  compactnessSummary.textContent = 'Calculating compactness by instance...';
+  compactnessTbody.innerHTML = '<tr><td colspan="10" class="list-empty">Calculating...</td></tr>';
+  const orderingStats = cachedStats && Array.isArray(cachedStats.compactnessByInstance)
+    ? {
+      ...cachedStats,
+      compactnessByInstance: cachedStats.compactnessByInstance.map((entry) => {
+        const result = (Array.isArray(results) ? results : [])
+          .find((item) => item.pipelineSaveFile === entry.pipelineSaveFile);
+        const metrics = result && result.metrics ? result.metrics : {};
+        const nodes = entry.nodes !== null && entry.nodes !== undefined
+          ? entry.nodes
+          : metrics.totalNodes;
+        const cliques = entry.cliques !== null && entry.cliques !== undefined
+          ? entry.cliques
+          : metrics.totalCliques;
+        return {
+          ...entry,
+          nodes: nodes !== null && nodes !== undefined && Number.isFinite(Number(nodes))
+            ? Number(nodes)
+            : null,
+          cliques: cliques !== null && cliques !== undefined && Number.isFinite(Number(cliques))
+            ? Number(cliques)
+            : null,
+        };
+      }),
+    }
+    : await calculateOrderingStats(results);
   lastAnalysisOrderingStats = orderingStats;
   const { methodValues, analyzed } = orderingStats;
   if (!analyzed) {
     summary.textContent = 'No completed graphs with ILP solutions available.';
     tbody.innerHTML = '<tr><td colspan="19" class="list-empty">No ordering statistics available.</td></tr>';
+    compactnessSummary.textContent = 'No completed graphs with ILP solutions available.';
+    compactnessTbody.innerHTML = '<tr><td colspan="10" class="list-empty">No compactness data available.</td></tr>';
     return;
   }
   thead.innerHTML = `
@@ -1704,6 +1789,99 @@ async function renderOrderingStats(results, cachedStats = null) {
     .map((method) => `<span class="ordering-legend-item"><b>${esc(method.acronym)}</b> = ${esc(method.label)}</span>`)
     .join(' · ');
   tbody.innerHTML = rows.join('');
+
+  compactnessThead.innerHTML = `<tr>
+    <th>Instance</th>
+    <th>Nodes</th>
+    <th>Cliques</th>
+    <th>Pipeline save</th>
+    ${ORDERING_METHODS.map((method, methodIndex) => (
+      `<th class="ordering-stat-cell${methodIndex === 0 ? ' ordering-stat-start' : ''}" title="${esc(method.label)}">${esc(method.acronym)}</th>`
+    )).join('')}
+  </tr>`;
+  const compactnessRows = (orderingStats.compactnessByInstance || []).map((entry) => {
+    const cells = ORDERING_METHODS.map((method, methodIndex) => {
+      const value = entry.compactnessByMethod && entry.compactnessByMethod[method.key];
+      const displayValue = value !== null && value !== undefined
+        ? `${formatDatasetStatValue(Number(value), 2)}%`
+        : '-';
+      return `<td class="ordering-stat-cell${methodIndex === 0 ? ' ordering-stat-start' : ''}">${displayValue}</td>`;
+    }).join('');
+    const nodeCount = entry.nodes !== null && entry.nodes !== undefined ? Number(entry.nodes) : NaN;
+    const cliqueCount = entry.cliques !== null && entry.cliques !== undefined ? Number(entry.cliques) : NaN;
+    return `<tr>
+      <td>${esc(entry.instance || '-')}</td>
+      <td class="ordering-stat-cell">${formatDatasetStatValue(nodeCount, 0)}</td>
+      <td class="ordering-stat-cell">${formatDatasetStatValue(cliqueCount, 0)}</td>
+      <td>${esc(entry.pipelineSaveFile || '-')}</td>
+      ${cells}
+    </tr>`;
+  });
+  compactnessSummary.textContent = `Instances with ordering results: ${compactnessRows.length}. Values show the percentage of compact cliques for each ordering method.`;
+  compactnessTbody.innerHTML = compactnessRows.length
+    ? compactnessRows.join('')
+    : '<tr><td colspan="10" class="list-empty">No compactness data available.</td></tr>';
+}
+
+function getOrderingCompactnessExportRows() {
+  const entries = lastAnalysisOrderingStats && lastAnalysisOrderingStats.compactnessByInstance;
+  if (!Array.isArray(entries) || !entries.length) {
+    alert('No compactness data available. Run or open an analysis first.');
+    return null;
+  }
+
+  return entries.map((entry) => {
+    const row = {
+      Instance: entry.instance || '',
+      Nodes: entry.nodes !== null && entry.nodes !== undefined ? entry.nodes : '',
+      Cliques: entry.cliques !== null && entry.cliques !== undefined ? entry.cliques : '',
+      'Pipeline Save': entry.pipelineSaveFile || '',
+    };
+    ORDERING_METHODS.forEach((method) => {
+      const value = entry.compactnessByMethod && entry.compactnessByMethod[method.key];
+      row[`${method.label} compactness (%)`] = value !== null && value !== undefined
+        && Number.isFinite(Number(value))
+        ? Number(value)
+        : '';
+    });
+    return row;
+  });
+}
+
+function getOrderingCompactnessExportBaseName() {
+  const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
+  return `ordering_compactness_${timestamp}`;
+}
+
+function exportOrderingCompactnessCsv() {
+  const rows = getOrderingCompactnessExportRows();
+  if (!rows) return;
+
+  const headers = Object.keys(rows[0]);
+  const escapeCsv = (value) => {
+    const text = String(value ?? '');
+    return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+  };
+  const csv = [
+    headers.map(escapeCsv).join(','),
+    ...rows.map((row) => headers.map((header) => escapeCsv(row[header])).join(',')),
+  ].join('\r\n');
+  downloadBlob(new Blob([`\uFEFF${csv}`], { type: 'text/csv;charset=utf-8' }),
+    `${getOrderingCompactnessExportBaseName()}.csv`);
+}
+
+function exportOrderingCompactnessExcel() {
+  const rows = getOrderingCompactnessExportRows();
+  if (!rows) return;
+  if (!window.XLSX) {
+    alert('Excel export library is not available. Check your internet connection and reload the page.');
+    return;
+  }
+
+  const worksheet = window.XLSX.utils.json_to_sheet(rows);
+  const workbook = window.XLSX.utils.book_new();
+  window.XLSX.utils.book_append_sheet(workbook, worksheet, 'Compactness');
+  window.XLSX.writeFile(workbook, `${getOrderingCompactnessExportBaseName()}.xlsx`);
 }
 
 function buildFailedPointsByX(xAccessor) {

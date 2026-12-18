@@ -504,6 +504,31 @@
   border-left: 3px solid #9bb4d3;
 }
 
+.analysis-ordering-subsection-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.analysis-ordering-subsection-title {
+  margin: 24px 0 8px;
+}
+
+.analysis-ordering-compactness-table {
+  min-width: 1000px;
+}
+
+.analysis-ordering-compactness-table .ordering-stat-cell {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.analysis-ordering-compactness-table .ordering-stat-start {
+  border-left: 3px solid #9bb4d3;
+}
+
 .list-empty {
   text-align: center;
   color: #888;
